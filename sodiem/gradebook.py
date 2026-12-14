@@ -8,12 +8,17 @@
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
+from decimal import Decimal, ROUND_HALF_UP
 import hmac
 import json
 import os
 import time
+import sqlite3
+from pathlib import Path
+from contextlib import closing
 from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -29,6 +34,8 @@ router = APIRouter()
 RESOURCE = "grades-ds"
 SESSION_TTL = 8 * 3600
 SEED = {"bob": 7.5, "carol": 8.0, "dave": 6.5, "erin": 9.0}
+# Dữ liệu minh họa, khớp điểm tổng ban đầu của lớp DS.
+SAMPLE_PARTS = {"bob": [9, 8, 7], "carol": [8, 8, 8], "dave": [8, 7, 6], "erin": [9, 9, 9]}
 PROFILES = {
     "alice": ("Alice", "Giảng viên môn DS"),
     "bob": ("Bob", "Sinh viên, trợ giảng"),
@@ -44,8 +51,51 @@ _PASSWORDS = {u: hashlib.pbkdf2_hmac("sha256", os.getenv(f"PW_{u.upper()}", f"{u
 book: dict = {}
 
 
+database: Path | None = None
+last_sync: float | None = None
+sync_count = 0
+simulated_down = False
+sync_lock = asyncio.Lock()
+
+
+def apply_grade(update: dict) -> None:
+    payload = update["payload"]
+    student = payload["student"]
+    book["updates"][student] = update
+    book["grades"][student] = payload["score"]
+    book["version"] = max(book["version"], payload["version"])
+
+
+def save_grade(update: dict) -> None:
+    # Ghi thành công xuống đĩa trước khi công bố bản mới trong bộ nhớ.
+    if database is not None:
+        student = update["payload"]["student"]
+        record = identity.signed({"grade_update": update})
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("INSERT OR REPLACE INTO grades VALUES (?, ?)", (student, json.dumps(record)))
+    apply_grade(update)
+
+
+def restore(directory: str | None) -> None:
+    global database, last_sync, sync_count
+    reset()
+    last_sync, sync_count = None, 0
+    database = Path(directory) / f"{NODE_ID}.sqlite3" if directory else None
+    if database is None:
+        return
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS grades (student TEXT PRIMARY KEY, record TEXT NOT NULL)")
+        for student, raw in db.execute("SELECT student, record FROM grades"):
+            record = json.loads(raw)
+            update = record["payload"]["grade_update"]
+            if (not verify(identity.public_key, record["payload"], record["signature"])
+                    or update["payload"]["student"] != student):
+                raise ValueError(f"Bản ghi không hợp lệ: {student}")
+            apply_grade(update)
+
+
 def reset() -> None:
-    book.update(grades=dict(SEED), version=0, tickets=[])
+    book.update(grades=dict(SEED), version=0, tickets=[], updates={})
 
 
 reset()
@@ -124,7 +174,18 @@ class Login(BaseModel):
 
 
 class Score(BaseModel):
-    score: float = Field(ge=0, le=10)
+    score: float | None = Field(default=None, ge=0, le=10)
+    parts: tuple[float, float, float] | None = None
+
+    def total(self) -> float:
+        if self.parts is None and self.score is not None:
+            return round(self.score, 1)
+        if self.score is not None or self.parts is None or any(
+            not 0 <= x <= 10 or round(x, 1) != x for x in self.parts
+        ):
+            raise HTTPException(422, "Cần ba điểm từ 0 đến 10, tối đa một chữ số thập phân.")
+        total = sum(Decimal(str(x)) * w for x, w in zip(self.parts, (1, 3, 6))) / 10
+        return float(total.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 class Share(BaseModel):
@@ -147,6 +208,8 @@ def profile(user: str) -> dict:
 
 @router.post("/app/login")
 async def login(req: Login, request: Request):
+    if simulated_down and req.user != "root":
+        raise HTTPException(503, f"{NODE_ID} đang tắt mô phỏng. Hãy chọn nút khác.")
     expected = _PASSWORDS.get(req.user)
     given = hashlib.pbkdf2_hmac("sha256", req.password.encode(), _SALT, 100_000)
     ok = expected is not None and hmac.compare_digest(expected, given)
@@ -163,13 +226,27 @@ async def me(request: Request, authorization: str = Header("")):
     return profile(await session_user(authorization))
 
 
+def grade_view(via: str) -> dict:
+    details = {}
+    for i, student in enumerate(SEED, 1):
+        update = book["updates"].get(student)
+        payload = update["payload"] if update else {}
+        details[student] = {
+            "code": f"DS-{i:03}",
+            "parts": payload.get("parts") if update else SAMPLE_PARTS[student],
+            "history": payload.get("history", []),
+            "version": payload.get("version", 0),
+        }
+    return {"grades": book["grades"], "details": details, "version": book["version"], "node": NODE_ID, "via": via}
+
+
 @router.get("/app/grades")
 async def grades(request: Request, authorization: str = Header("")):
     user = await session_user(authorization)
     d = await decide(user, "read", client_ip(request))
     if not d["allowed"]:
         raise denied(d)
-    return {"grades": book["grades"], "version": book["version"], "node": NODE_ID, "via": d["model"]}
+    return grade_view(d["model"])
 
 
 class Presented(BaseModel):
@@ -183,7 +260,7 @@ async def grades_by_ticket(req: Presented, request: Request, authorization: str 
     d = await decide(user, "read", client_ip(request), "/grades-ds/ticket", ticket=req.ticket)
     if not d["allowed"]:
         raise denied(d)
-    return {"grades": book["grades"], "version": book["version"], "node": NODE_ID, "via": d["model"]}
+    return grade_view(d["model"])
 
 
 @router.put("/app/grades/{student}")
@@ -194,14 +271,19 @@ async def set_grade(student: str, req: Score, request: Request, authorization: s
     d = await decide(user, "write", client_ip(request), f"/grades-ds/{student}")
     if not d["allowed"]:
         raise denied(d)
-    book["grades"][student] = round(req.score, 1)
-    book["version"] += 1
-    update = identity.signed({"student": student, "score": book["grades"][student],
-                              "version": book["version"], "by": user, "node": NODE_ID})
+    total = req.total()
+    previous = book["updates"].get(student, {}).get("payload", {})
+    change = {"by": user, "node": NODE_ID, "at": time.time(), "before": book["grades"][student],
+              "after": total, "parts": req.parts}
+    update = identity.signed({"student": student, "score": total, "parts": req.parts,
+                              "history": [change, *previous.get("history", [])[:4]],
+                              "version": book["version"] + 1, "by": user, "node": NODE_ID})
+    save_grade(update)
     audit.append("grade_written", {"student": student, "score": book["grades"][student], "by": user})
     replies = await node.call_many(list(PEERS), "POST", "/peer/grade", update)
     return {"grades": book["grades"], "version": book["version"], "node": NODE_ID,
-            "replicas": {n: "ok" if c == 200 else "không phản hồi" for n, (c, _) in replies.items()}}
+            "replicas": {n: ("bỏ qua" if data.get("ignored") else "ok") if c == 200 else "không phản hồi"
+                         for n, (c, data) in replies.items()}}
 
 
 @router.get("/app/shares")
@@ -241,12 +323,42 @@ async def admin(request: Request, authorization: str = Header("")):
     if SUBJECTS[user]["role"] != "admin":
         raise HTTPException(403, "Chỉ quản trị hệ thống xem được trang này")
     results = await node.call_many(node.nodes(), "GET", "/status", headers=node.hop_header())
-    return {"node": NODE_ID, "nodes": [{"reachable": True, **data} if code == 200 else {"node_id": n, "reachable": False}
+    return {"node": NODE_ID, "nodes": [{"reachable": True, **data} if code == 200 else {"node_id": n, "reachable": False, "simulated": code == 503 and data.get("simulated") is True}
                                        for n, (code, data) in results.items()]}
 
 
 class Drill(BaseModel):
     node: str = Field(max_length=32)
+
+
+class Simulation(Drill):
+    offline: bool
+
+
+@router.post("/app/admin/simulation")
+async def simulation(req: Simulation, authorization: str = Header("")):
+    global simulated_down, sync_count, last_sync
+    user = await session_user(authorization)
+    if SUBJECTS[user]["role"] != "admin":
+        raise HTTPException(403, "Chỉ quản trị viên được mô phỏng sự cố")
+    if req.node != NODE_ID:
+        if req.node not in PEERS:
+            raise HTTPException(404, "Nút không thuộc cụm")
+        code, data = await node.call(req.node, "POST", "/app/admin/simulation", json=req.model_dump(),
+                                     headers={"authorization": authorization, **node.hop_header()})
+        if code != 200:
+            raise HTTPException(code or 503, data.get("detail", "Không kết nối được nút"))
+        return data
+    async with sync_lock:
+        before = book["version"]
+        if simulated_down != req.offline:
+            simulated_down = req.offline
+            sync_count, last_sync = 0, None
+            audit.append("simulation_offline" if req.offline else "simulation_online", {"subject": user})
+            if not req.offline:
+                await pull_updates()
+        return {"node": NODE_ID, "offline": simulated_down, "before": before,
+                "version": book["version"], "peers": sync_count}
 
 
 @router.post("/app/admin/tamper")
@@ -285,12 +397,13 @@ async def peer_grade(signed: dict):
     if key is None or not verify(key, p, str(signed.get("signature", ""))) or p.get("student") not in book["grades"]:
         audit.append("grade_rejected", {"claimed_node": origin, "student": p.get("student")})
         raise HTTPException(400, f"bản cập nhật không có chữ ký hợp lệ của node trong cluster ({origin})")
-    if int(p["version"]) < book["version"]:  # bản cũ hoặc bị phát lại: không cho lùi điểm
+    # So sánh riêng từng sinh viên. Khi trùng bộ đếm, mọi node chọn cùng một nguồn.
+    current = book["updates"].get(p["student"], {}).get("payload", {})
+    stamp = (int(p["version"]), origin, signed["signature"])
+    if stamp <= (current.get("version", 0), current.get("node", ""), book["updates"].get(p["student"], {}).get("signature", "")):
         audit.append("grade_stale", {"student": p["student"], "version": p["version"], "from": origin})
         return {"node_id": NODE_ID, "version": book["version"], "ignored": True}
-    # shortcut: ghi đồng thời cùng version ở 2 node thì bản đến sau thắng; cần vector clock nếu muốn gộp đúng.
-    book["grades"][p["student"]] = p["score"]
-    book["version"] = int(p["version"])
+    save_grade(signed)
     audit.append("grade_replicated", {"student": p["student"], "score": p["score"], "from": origin})
     return {"node_id": NODE_ID, "version": book["version"]}
 
@@ -310,20 +423,33 @@ async def peer_ticket(cap: dict):
 @router.get("/peer/state")
 async def peer_state():
     """Chỉ peer gọi được (gateway kiểm x-hop): node vừa khởi động lại dùng để bắt kịp."""
-    return {"grades": book["grades"], "version": book["version"], "tickets": book["tickets"]}
+    return {"updates": list(book["updates"].values()), "version": book["version"], "tickets": book["tickets"]}
 
 
 async def sync_from_peers() -> None:
+    async with sync_lock:
+        if not simulated_down:
+            await pull_updates()
+
+
+async def pull_updates() -> None:
+    global last_sync, sync_count
     results = await node.call_many(list(PEERS), "GET", "/peer/state", headers=node.hop_header())
     states = [d for c, d in results.values() if c == 200]
-    best = max(states, key=lambda d: d["version"], default=None)
-    if best and best["version"] > book["version"]:
-        book["grades"].update({k: v for k, v in best["grades"].items() if k in book["grades"]})
-        book["version"] = best["version"]
+    sync_count = len(states)
     for st in states:
+        for update in st.get("updates", []):
+            if book["updates"].get(update["payload"]["student"]) == update:
+                continue
+            try:
+                await peer_grade(update)
+            except HTTPException:
+                continue
         for cap in st["tickets"]:
             await node.ensure_key(str(cap["payload"]["node"]))
             if cap not in book["tickets"] and caps.check(cap).allowed:  # chỉ nhận vé có chữ ký hợp lệ
                 book["tickets"].append(cap)
-    if states:
+    if states and last_sync is None:
         audit.append("rejoined", {"version": book["version"], "tickets": len(book["tickets"])})
+    if states:
+        last_sync = time.time()

@@ -1,0 +1,55 @@
+﻿SỔ ĐIỂM DS – KẾT QUẢ KIỂM THỬ
+
+python -m pytest -q --disable-warnings
+...................................                                      [100%]
+35 passed, 1 warning in 3.55s
+
+python -m sodiem.check_isolated
+Câu 1. Ba node độc lập (mỗi cổng một tiến trình)
+  ĐẠT  3 node, 3 khóa ký khác nhau  (node-a=ac988302a35fbcb9, node-b=54e6c347b4201d0e, node-c=ef321e881ad4e019)
+  ĐẠT  khóa lưu bền ở .data-sodiem
+  ĐẠT  mỗi cổng do đúng node của nó trả lời
+  ĐẠT  /status không mở cho client
+Câu 2. Tab node-a: Alice đọc được, Mallory bị chặn
+  ĐẠT  Alice đọc được nhờ ABAC
+  ĐẠT  Mallory bị MAC chặn  (Bạn không có quyền này (MAC: nhãn public < confidential))
+  ĐẠT  Mallory tự khai thành admin (sửa phiên) bị từ chối
+  ĐẠT  3 lần bị chặn: node-a phát AIDS, một reporter chưa thành sự cố
+Câu 3. Alice (node-a) → Bob (node-b) → Carol (node-c)
+  ĐẠT  node-a cấp Bob [read, write], được ủy tiếp
+  ĐẠT  Bob cấp thêm delete bị chặn  (Không chia sẻ được: không được mở rộng quyền: ['delete'] không có trong vé cha)
+  ĐẠT  node-b ủy Carol chỉ [read]
+  ĐẠT  vé con: depth 1, hạn không vượt vé cha
+  ĐẠT  node-c tự kiểm vé con, Carol đọc được
+  ĐẠT  Carol ghi bị chặn
+Câu 4. Tab node-c: Mallory thử 3 kiểu vé
+  ĐẠT  vé của Carol: sai người nhận  (Bạn không có quyền này (capability: vé cấp cho carol, không phải mallory))
+  ĐẠT  vé sửa: chữ ký không khớp khóa node-b  (Bạn không có quyền này (capability: chữ ký không khớp khóa của node-b))
+  ĐẠT  vé tự ký: khóa ngoài cluster  (Bạn không có quyền này (capability: khóa ký 'mallory-laptop' không thuộc cluster))
+  ĐẠT  header nội bộ x-hop giả bị từ chối
+Câu 5. Sự cố
+  ĐẠT  AIDS của node-a (câu 2) + node-c (câu 4) thành sự cố  (node-a, node-c)
+Câu 6. Sửa nhật ký node-a
+  ĐẠT  node-a: chuỗi đứt sau khi sửa  (broken_at #7)
+  ĐẠT  node-b, node-c vẫn giữ nhật ký hợp lệ
+Câu 7. Tắt node-b
+  ĐẠT  quản trị thấy node-b mất
+  ĐẠT  node-c nhận phần ủy quyền thay node-b
+  ĐẠT  ghi điểm vẫn được, node-b báo không phản hồi
+  ĐẠT  node-c thấy điểm khi B vắng mặt  (erin=5.5 v1)
+  ĐẠT  node-b bật lại giữ khóa cũ
+  ĐẠT  node-b bắt kịp điểm mới  (erin=5.5 v1)
+  ĐẠT  Tắt mô phỏng B, quản trị phân biệt được với lỗi tiến trình
+  ĐẠT  C ghi khi B bị ngắt, A vẫn nhận
+  ĐẠT  B bỏ qua đồng bộ khi tắt và bắt kịp khi bật
+Câu 8. Tắt toàn cụm và đồng bộ sau khi kết nối trở lại
+  ĐẠT  A tự phục hồi từ SQLite khi B, C tắt
+  ĐẠT  B phục hồi bản sao cũ từ ổ đĩa
+  ĐẠT  B tự nhận điểm mới từ A mà không khởi động lại
+  ĐẠT  B nhận đủ điểm thành phần, tổng kết và lịch sử từ A
+
+34/34 kiểm tra đạt
+
+Thử nghiệm trên trình duyệt với phiên Alice tại cổng 9002
+- Tắt mô phỏng B và dừng tiến trình B trong hai lượt riêng. Cả hai lần tab chuyển sang A, hiển thị bảng điểm và giữ phiên Alice.
+- Khi B trở lại, chọn Về nút ban đầu. Bảng điểm hiển thị xử lý bởi node-b.

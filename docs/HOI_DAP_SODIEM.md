@@ -109,7 +109,7 @@ Phần A: 6 câu lý thuyết (sách Distributed Systems, mục 9.4–9.7). Ph�
 **Hỏi:** Vì sao một cảnh báo chưa đủ? Khi nào xuất hiện sự cố? SIDS và AIDS có cộng chung không?
 
 **Trả lời:**
-- AIDS của app: 3 lần bị từ chối cùng nguồn trong 30 giây. Node phát cảnh báo có chữ ký và gửi cho peer.
+- AIDS của app: 3 lần bị từ chối cùng nguồn trong 120 giây (thao tác người thật chậm; demo cũ dùng 30 giây). Node phát cảnh báo có chữ ký và gửi cho peer.
 - Sự cố khi có **≥ 2 node khác nhau** báo cùng `kind` và cùng `source` trong **600 giây**. Một node báo lặp không tăng phiếu. SIDS và AIDS không cộng chung.
 - Trong demo: node-a báo ở bước 2, node-c báo ở bước 4, nên thành sự cố.
 - Cần 2 node vì chữ ký chỉ xác định nguồn: node bị chiếm vẫn ký được báo cáo sai.

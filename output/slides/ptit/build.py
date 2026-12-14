@@ -3,7 +3,7 @@ R, BL, TE, OR, VI, NV, GR = '#d9202a', '#2563eb', '#0f766e', '#ea580c', '#6d28d9
 
 CSS = """
 @page{size:1440px 810px;margin:0}
-*{box-sizing:border-box}
+*{box-sizing:border-box;font-kerning:none;font-variant-ligatures:none;text-rendering:optimizeSpeed}
 body{margin:0;background:#888;font-family:Arial,Helvetica,sans-serif;color:#0f172a}
 .s{width:1440px;height:810px;position:relative;background:#f4f5fb;overflow:hidden;page-break-after:always}
 .s.w{background:#fff}

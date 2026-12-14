@@ -5,13 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sổ điểm DS</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=11">
+  <link rel="stylesheet" href="/static/styles.css?v=21">
 </head>
 <body>
   <!-- Đăng nhập -->
   <main class="login" id="login-view" hidden>
+    <aside class="welcome">
+      <strong>TrustMesh</strong>
+      <h2>Sổ điểm<br>phân tán</h2>
+      <p>Một bảng điểm chung trên ba nút độc lập.</p>
+      <svg viewBox="0 0 400 218" aria-hidden="true">
+        <path d="M200 42 60 170H340Z" class="link"/>
+        <defs><g id="server"><rect x="-33" y="-25" width="66" height="50" rx="10" fill="#194758" stroke="#7deccb"/><path stroke="#86e6cc" stroke-width="5" d="M-20 -8H20M-20 8H20"/></g></defs>
+        <use href="#server" x="200" y="42"/><use href="#server" x="60" y="170"/><use href="#server" x="340" y="170"/>
+        <text x="200" y="95">node-a</text><text x="60" y="215">node-b</text><text x="340" y="215">node-c</text>
+      </svg>
+    </aside>
     <form class="login-card" id="login-form">
-      <h1>Sổ điểm DS</h1>
+      <h1>Đăng nhập</h1>
       <p class="muted">Quản lý điểm môn Hệ phân tán · <b class="node-tag" id="lg-node"></b></p>
       <label>Tên đăng nhập <input id="lg-user" autocomplete="username" required></label>
       <label>Mật khẩu <input id="lg-pass" type="password" autocomplete="current-password" required></label>
@@ -43,23 +54,43 @@
         <button class="ghost" id="logout">Đăng xuất</button></div>
     </header>
 
+    <div id="routing" role="status" hidden>
+      <div><b id="route-title"></b><div id="route-message"></div></div>
+      <button class="ghost" id="return-home" hidden>Về nút ban đầu</button>
+    </div>
+    <p class="notice warn" id="outage" role="status" hidden></p>
     <p class="notice" id="notice" hidden></p>
 
     <section class="page" id="page-book">
       <div class="col">
         <article class="panel">
           <div class="panel-head">
-            <h2>Bảng điểm môn DS</h2>
+            <h2>Bảng điểm · Các hệ thống phân tán</h2>
             <button class="ghost" id="load">Tải lại</button>
           </div>
           <p class="meta" id="book-meta"></p>
-          <table class="grades">
-            <thead><tr><th>Sinh viên</th><th>Điểm</th><th></th></tr></thead>
+          <div id="insights" hidden>
+            <div id="summary"></div>
+            <div class="tools">
+              <input id="student-search" type="search" placeholder="Tìm tên hoặc mã SV" aria-label="Tìm tên hoặc mã sinh viên">
+              <select id="range" aria-label="Khoảng điểm"><option value="">Mọi mức điểm</option><option value="0">Dưới 5</option><option value="1">5 – dưới 7</option><option value="2">7 – dưới 8,5</option><option value="3">8,5 – 10</option></select>
+              <select id="order" aria-label="Sắp xếp bảng điểm">
+              <option value="name">Tên A – Z</option><option value="high">Điểm cao trước</option><option value="low">Điểm thấp trước</option>
+            </select><button class="ghost" id="csv">Xuất CSV</button></div>
+          </div>
+          <div class="table-wrap"><table class="grades">
+            <thead><tr><th>Sinh viên</th><th>Chuyên cần<small>10%</small></th><th>Giữa kỳ<small>30%</small></th><th>Cuối kỳ<small>60%</small></th><th>Tổng kết</th><th></th></tr></thead>
             <tbody id="grades"></tbody>
-          </table>
+          </table></div>
+          <p class="meta" id="shown" hidden></p>
         </article>
       </div>
       <div class="col">
+        <article class="panel" id="distribution" hidden>
+          <h2>Phân bố điểm tổng kết</h2>
+          <p class="meta">Chọn khoảng điểm để lọc sinh viên.</p>
+          <div id="bands"></div>
+        </article>
         <article class="panel" id="share-panel">
           <h2>Chia sẻ quyền</h2>
           <p class="meta">Người nhận chỉ có tối đa quyền bạn đang có, trong thời hạn bạn chọn.</p>
@@ -95,10 +126,35 @@
 
     <section class="page" id="page-admin" hidden>
       <div class="panel-head wide">
-        <h2>Các node trong cluster</h2>
+        <div><h2>Giám sát hệ thống</h2><small id="updated"></small></div>
+        <button id="pause" class="ghost">Tạm dừng cập nhật</button>
+      </div>
+      <section class="simulation panel" aria-labelledby="sim-title">
+        <div><h2 id="sim-title">Mô phỏng sự cố</h2>
+          <p id="sim-result" role="status">Tắt một nút để thử ghi điểm ở nút khác. Bật lại để nhận các thay đổi.</p>
+        </div>
+        <div id="switches"></div>
+      </section>
+      <div id="metrics" class="panel"></div>
+      <div class="overview">
+        <article class="map">
+          <div class="panel-head"><h2>Sơ đồ kết nối</h2><strong id="live">Trực tiếp</strong></div>
+          <div id="network">
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M50 21L20 78"/><path d="M50 21L80 78"/><path d="M20 78L80 78"/>
+            </svg>
+          </div>
+          <div class="map-key">Chọn nút trên sơ đồ để xem chi tiết</div>
+        </article>
+        <div id="nodes"></div>
+      </div>
+      <div class="panel-head wide">
         <span class="meta" id="admin-meta"></span>
       </div>
-      <div class="nodes" id="nodes"></div>
+      <article class="panel history">
+        <div class="panel-head"><h2 id="log-title">Nhật ký</h2><select id="events" aria-label="Lọc nhật ký"><option value="">Tất cả sự kiện</option><option value="simulation">Mô phỏng</option><option value="grade">Điểm số</option><option value="access">Truy cập</option><option value="login">Đăng nhập</option></select></div>
+        <ol class="tail" id="audit-list"></ol>
+      </article>
       <article class="panel">
         <h2>Sự cố đã xác nhận</h2>
         <p class="meta">Một node nghi ngờ chưa đủ. Sự cố chỉ được ghi khi ít nhất 2 node độc lập cùng báo một nguồn.</p>
@@ -107,7 +163,24 @@
     </section>
   </div>
 
+  <dialog id="detail" aria-labelledby="detail-title">
+    <form id="edit-grade">
+      <div class="panel-head"><h2 id="detail-title"></h2><button type="button" class="ghost" id="close-detail">Đóng</button></div>
+      <p class="meta" id="detail-meta"></p>
+      <div class="detail-score"><div><small>Điểm tổng kết</small><b id="total"></b></div><span id="comparison"></span></div>
+      <div id="parts"></div>
+      <p class="meta" id="formula"></p>
+      <div id="save-tools"><label class="manual"><input type="checkbox" id="manual"> Chỉ nhập điểm tổng kết</label>
+        <input type="number" aria-label="Điểm tổng kết nhập trực tiếp" id="direct" min="0" max="10" step="0.1" required>
+        <p class="meta" id="manual-note">Lưu trực tiếp sẽ bỏ điểm thành phần của bản hiện tại.</p>
+        <p class="error" id="grade-error" role="alert"></p>
+        <button class="primary" id="save-score">Lưu điểm</button>
+      </div>
+      <h2 class="sub">Lịch sử chỉnh sửa gần nhất</h2>
+      <div id="changes"></div>
+    </form>
+  </dialog>
   <footer>Sổ điểm DS chạy trên 3 node TrustMesh · bản học thuật, không TLS</footer>
-  <script src="/static/app.js?v=13" defer></script>
+  <script src="/static/app.js?v=21" defer></script>
 </body>
 </html>

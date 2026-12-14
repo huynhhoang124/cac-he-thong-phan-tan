@@ -117,3 +117,91 @@ def test_cau4_presented_tickets_three_checks():
     forged = {**edited, "payload": {**edited["payload"], "node": "mallory-laptop"}}
     assert "không thuộc cluster" in client.post("/app/grades/ticket", headers=m, json={"ticket": forged}).json()["detail"]
     assert any(x["kind"] == "AIDS" and x["source"].startswith("mallory@") for x in detector.alerts)
+
+
+def test_reordered_updates_for_different_students():
+    for student, version in [("bob", 3), ("erin", 2)]:
+        msg = identity.signed({"student": student, "score": 6, "version": version, "node": identity.node_id})
+        assert client.post("/peer/grade", json=msg).status_code == 200
+    assert gradebook.book["grades"]["erin"] == gradebook.book["grades"]["bob"] == 6
+    assert gradebook.book["version"] == 3
+    assert client.post("/peer/grade", json=msg).json()["ignored"]
+
+
+def test_equal_versions_converge():
+    messages = [identity.signed({"student": "bob", "score": score, "version": 1, "node": identity.node_id})
+                for score in [4, 8]]
+    scores = []
+    for order in [messages, messages[::-1]]:
+        gradebook.reset()
+        for msg in order:
+            client.post("/peer/grade", json=msg).raise_for_status()
+        scores.append(gradebook.book["grades"]["bob"])
+    assert scores[0] == scores[1]
+
+
+def test_rejoin_merges_signed_records(monkeypatch):
+    import asyncio
+
+    async def replies(*args, **kwargs):
+        return {student: (200, {"updates": [identity.signed({"student": student, "score": 6,
+                "version": version, "node": identity.node_id})], "tickets": []})
+                for student, version in [("bob", 3), ("erin", 2)]}
+
+    monkeypatch.setattr(gradebook.node, "call_many", replies)
+    asyncio.run(gradebook.sync_from_peers())
+    assert gradebook.book["grades"]["bob"] == gradebook.book["grades"]["erin"] == 6
+
+
+def test_sqlite_replica_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(gradebook, "database", None)
+    gradebook.restore(str(tmp_path))
+    update = identity.signed({"student": "bob", "score": 8, "version": 4, "node": identity.node_id})
+    client.post("/peer/grade", json=update).raise_for_status()
+    gradebook.restore(str(tmp_path))
+    assert gradebook.book["updates"]["bob"] == update
+    assert gradebook.book["version"] == 4
+    assert gradebook.book["grades"]["bob"] == 8
+
+
+def test_weighted_grades_and_history():
+    h = login("alice")
+    url = "/app/grades/bob"
+    for parts in [[10, 7], [-1, 5, 8], [5, 7, 11], [1.05, 2, 3]]:
+        assert client.put(url, headers=h, json={"parts": parts}).status_code == 422
+    assert client.put(url, headers=h, json={"parts": [9.5, 8, 7]}).status_code == 200
+    data = client.get("/app/grades", headers=h).json()
+    assert data["grades"]["bob"] == 7.6
+    assert data["details"]["bob"]["parts"] == [9.5, 8, 7]
+    assert data["details"]["bob"]["history"][0]["before"] == 7.5
+    client.put(url, headers=h, json={"score": 6}).raise_for_status()
+    detail = client.get("/app/grades", headers=h).json()["details"]["bob"]
+    assert detail["parts"] is None
+    assert len(detail["history"]) == 2
+
+
+def test_simulation_requires_admin_and_allows_local_recovery(monkeypatch):
+    monkeypatch.setattr(gradebook, "simulated_down", False)
+    h = login("root")
+    alice = login("alice")
+    url = "/app/admin/simulation"
+    body = {"node": identity.node_id, "offline": True}
+    assert client.post(url, json=body).status_code == 401
+    assert client.post(url, json=body, headers=alice).status_code == 403
+    assert client.post(url, json=body, headers=h).json()["offline"]
+    assert client.get("/health").status_code == 503
+    assert client.put("/app/grades/bob", headers=alice, json={"score": 9}).status_code == 503
+    assert client.post("/peer/grade", json={}).status_code == 503
+    assert client.get("/app/admin", headers=h).json()["nodes"][0]["simulated"]
+    body["offline"] = False
+    assert not client.post(url, json=body, headers=login("root")).json()["offline"]
+    assert client.get("/app/grades", headers=alice).status_code == 200
+
+
+def test_cluster_ui_origins():
+    headers = {"Origin": "http://localhost:9002", "Access-Control-Request-Method": "PUT",
+               "Access-Control-Request-Headers": "authorization,content-type"}
+    r = client.options("/app/grades/bob", headers=headers)
+    assert r.status_code == 200 and r.headers["access-control-allow-origin"] == headers["Origin"]
+    headers["Origin"] = "http://localhost:9999"
+    assert client.options("/app/grades/bob", headers=headers).status_code == 400

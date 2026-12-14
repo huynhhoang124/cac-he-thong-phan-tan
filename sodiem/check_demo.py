@@ -26,21 +26,22 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(("  ĐẠT  " if ok else "  SAI  ") + name + (f"  ({detail})" if detail else ""))
 
 
-A, B, C = (f"http://localhost:{p}" for p in PORTS.values())
+BASES = {n: f"http://localhost:{p}" for n, p in PORTS.items()}
+A, B, C = BASES.values()
 
 
-def login(user: str, base: str = A) -> dict:
-    r = httpx.post(f"{base}/app/login", json={"user": user, "password": f"{user}123"})
+def login(user: str, base: str | None = None) -> dict:
+    r = httpx.post(f"{base or A}/app/login", json={"user": user, "password": f"{user}123"})
     r.raise_for_status()
     return {"Authorization": "Bearer " + r.json()["token"]}
 
 
-def get(path: str, h: dict, base: str = A) -> httpx.Response:
-    return httpx.get(base + path, headers=h, timeout=10)
+def get(path: str, h: dict, base: str | None = None) -> httpx.Response:
+    return httpx.get((base or A) + path, headers=h, timeout=10)
 
 
-def send(method: str, path: str, h: dict, body: dict, base: str = A) -> httpx.Response:
-    return httpx.request(method, base + path, headers=h, json=body, timeout=10)
+def send(method: str, path: str, h: dict, body: dict, base: str | None = None) -> httpx.Response:
+    return httpx.request(method, (base or A) + path, headers=h, json=body, timeout=10)
 
 
 def admin(root: dict) -> dict:
@@ -67,15 +68,16 @@ def node_b(stop: bool) -> None:
             time.sleep(0.5)
 
 
-def main() -> None:
+def main(recovery_check=None) -> None:
+    results.clear()
     root = login("root")
 
     print("Câu 1. Ba node độc lập (mỗi cổng một tiến trình)")
-    ids = {httpx.get(f"http://localhost:{p}/identity").json()["fingerprint"]: n for n, p in PORTS.items()}
+    ids = {httpx.get(f"{BASES[n]}/identity").json()["fingerprint"]: n for n, p in PORTS.items()}
     check("3 node, 3 khóa ký khác nhau", len(ids) == 3, ", ".join(f"{n}={f}" for f, n in ids.items()))
     check("khóa lưu bền ở .data-sodiem", all((ROOT / ".data-sodiem" / f"{n}.pem").exists() for n in PORTS))
     check("mỗi cổng do đúng node của nó trả lời",
-          all(httpx.get(f"http://localhost:{p}/health").json()["node_id"] == n for n, p in PORTS.items()))
+          all(httpx.get(f"{BASES[n]}/health").json()["node_id"] == n for n, p in PORTS.items()))
     check("/status không mở cho client", httpx.get(f"{A}/status").status_code == 403)
 
     print("Câu 2. Tab node-a: Alice đọc được, Mallory bị chặn")
@@ -146,11 +148,16 @@ def main() -> None:
     check("node-c nhận phần ủy quyền thay node-b", r.status_code == 200 and r.json()["node"] == "node-c")
     w = send("PUT", "/app/grades/erin", alice, {"score": 5.5}, A)
     check("ghi điểm vẫn được, node-b báo không phản hồi", w.status_code == 200 and w.json()["replicas"]["node-b"] != "ok")
+    if w.status_code == 200:
+        c = get("/app/grades", alice, C).json()
+        check("node-c thấy điểm khi B vắng mặt", c["grades"]["erin"] == 5.5, f"erin={c['grades']['erin']} v{c['version']}")
     node_b(stop=False)
     check("node-b bật lại giữ khóa cũ", httpx.get(f"{B}/identity").json()["fingerprint"] == fp_b)
     b = get("/app/grades", alice, B).json()
     check("node-b bắt kịp điểm mới", b["grades"]["erin"] == 5.5, f"erin={b['grades']['erin']} v{b['version']}")
 
+    if recovery_check:
+        recovery_check()
     bad = [n for n, ok, _ in results if not ok]
     print(f"\n{len(results) - len(bad)}/{len(results)} kiểm tra đạt" + ("" if not bad else ": SAI " + "; ".join(bad)))
     sys.exit(1 if bad else 0)

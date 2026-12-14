@@ -30,7 +30,7 @@ TIMEOUT = float(os.getenv("PEER_TIMEOUT", "1.5"))
 identity = Identity(NODE_ID, os.getenv("DATA_DIR"))
 keyring = Keyring(NODE_ID, identity.public_key)
 audit = AuditChain(NODE_ID)
-detector = Detector(identity, keyring)
+detector = Detector(identity, keyring, window=120)
 firewall = Firewall()
 caps = Capabilities(identity, keyring)
 
