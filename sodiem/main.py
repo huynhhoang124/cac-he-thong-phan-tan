@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import gradebook, node
+from . import gradebook, node, labs
 from .node import NODE_ID, audit, detector, firewall, identity, keyring
 
 WEB_ORIGINS = [f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (9001, 9002, 9003)]
@@ -115,7 +115,9 @@ async def status():
         "sync_count": gradebook.sync_count,
         "peer_count": len(node.PEERS),
         "grades_version": gradebook.book["version"],
-        "tickets": len(gradebook.book["tickets"]),
+        "tickets": sum(node.caps.check(c).allowed for c in gradebook.book["tickets"]),
+        "revoked": len(node.caps.revoked),
+        "last_alerts": detector.alerts[-6:],
     }
 
 
@@ -136,3 +138,4 @@ async def peer_alert(signed: dict):
 
 
 app.include_router(gradebook.router)
+app.include_router(labs.router)

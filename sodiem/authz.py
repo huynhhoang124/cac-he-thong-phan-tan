@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+import secrets
 from dataclasses import asdict, dataclass
 
 from .crypto import Identity, canonical, sha256, verify
@@ -65,9 +66,10 @@ class Capabilities:
     def __init__(self, identity: Identity, keyring: Keyring) -> None:
         self.identity = identity
         self.keyring = keyring
+        self.revoked: dict[str, dict] = {}
 
     def _sign(self, body: dict) -> dict:
-        return self.identity.signed({**body, "node": self.identity.node_id})
+        return self.identity.signed({"id": secrets.token_hex(16), **body, "node": self.identity.node_id})
 
     def issue(self, issuer: str, subject: str, resource: str, actions: list[str],
               ttl: int = 300, may_delegate: bool = False) -> dict:
@@ -92,6 +94,8 @@ class Capabilities:
             return Decision(False, "capability", f"khóa ký '{node}' không thuộc cluster")
         if not verify(key, p, sig):
             return Decision(False, "capability", f"chữ ký không khớp khóa của {node}")
+        if any(k in self.revoked for k in [p.get("id"), *p.get("ancestors", [])]):
+            return Decision(False, "capability", "vé hoặc quyền cấp trên đã bị thu hồi")
         if p["expires"] < time.time():
             return Decision(False, "capability", "vé đã hết hạn")
         if subject is not None and p["subject"] != subject:
@@ -117,4 +121,5 @@ class Capabilities:
         return self._sign({"issuer": holder, "subject": subject, "resource": p["resource"],
                            "actions": sorted(set(actions)), "expires": min(int(time.time()) + ttl, p["expires"]),
                            "may_delegate": may_delegate, "depth": p["depth"] + 1,
-                           "parent": sha256(canonical(parent))[:16]})
+                           "parent": sha256(canonical(parent))[:16],
+                           "ancestors": [*p.get("ancestors", []), p["id"]]})

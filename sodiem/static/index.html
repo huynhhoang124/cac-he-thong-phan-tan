@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sổ điểm DS</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=21">
+  <link rel="stylesheet" href="/static/styles.css?v=22">
 </head>
 <body>
   <!-- Đăng nhập -->
@@ -129,6 +129,42 @@
         <div><h2>Giám sát hệ thống</h2><small id="updated"></small></div>
         <button id="pause" class="ghost">Tạm dừng cập nhật</button>
       </div>
+      <div class="lab-tabs" aria-label="Công cụ thực hành">
+        <button aria-pressed="true" data-lab="overview">Tổng quan</button>
+        <button aria-pressed="false" data-lab="conflict">Xung đột điểm</button>
+        <button aria-pressed="false" data-lab="ids">Đánh giá IDS</button>
+        <button aria-pressed="false" data-lab="archive">Nhật ký &amp; cảnh báo</button>
+      </div>
+      <article class="panel lab" id="conflict" hidden>
+        <h2>Hai nút cùng sửa điểm Bob</h2>
+        <p class="meta">Bản thử tách khỏi sổ chính. A và B ký cùng một phiên bản, chưa trao đổi với nhau. Cả ba nút phải hoạt động.</p>
+        <form id="branch-form" class="lab-controls">
+          <label>Điểm tại A <input type="number" id="score-a" min="0" max="10" step="0.1" value="8" required></label>
+          <label>Điểm tại B <input type="number" id="score-b" min="0" max="10" step="0.1" value="9" required></label>
+          <button class="primary">1. Ghi độc lập</button>
+          <button type="button" class="ghost" id="merge" disabled>2. Đồng bộ bản thử</button>
+        </form>
+        <div id="branches" class="lab-stats"></div>
+        <p id="trial-info" role="status">Thử đổi điểm A cao hơn B để kiểm tra cách phân xử.</p>
+        <div id="winners" class="lab-stats"></div>
+      </article>
+      <article class="panel lab" id="ids" hidden>
+        <h2>Độ chính xác của cảnh báo truy cập bất thường</h2>
+        <p class="meta">8 tình huống gắn nhãn thủ công. Mỗi mẫu dùng cảm biến riêng trong cửa sổ 120 giây. Thay đổi tại đây chỉ áp dụng cho bài thử.</p>
+        <form id="ids-form" class="lab-controls">
+          <label>Ngưỡng từ chối <input type="number" id="threshold" min="1" max="7" value="3" required></label>
+          <button class="primary">Chạy đánh giá</button>
+        </form>
+        <p id="quality" role="status">Bấm Chạy đánh giá để so sánh dự đoán với nhãn mẫu.</p>
+        <div id="counts" class="lab-stats"></div>
+        <details id="samples" hidden><summary>Đối chiếu từng tình huống</summary><div id="cases"></div></details>
+      </article>
+      <article class="panel lab" id="archive" hidden>
+        <h2>Lưu trữ trên từng nút</h2>
+        <p class="meta">Chọn nút trên sơ đồ để xem cảnh báo gần nhất. Nhật ký chi tiết nằm dưới sơ đồ. SQLite giữ dữ liệu khi khởi động lại với cùng thư mục và khóa.</p>
+        <div class="lab-stats" id="disks"></div>
+        <h3 id="alerts-heading"></h3><div id="recent"></div>
+      </article>
       <section class="simulation panel" aria-labelledby="sim-title">
         <div><h2 id="sim-title">Mô phỏng sự cố</h2>
           <p id="sim-result" role="status">Tắt một nút để thử ghi điểm ở nút khác. Bật lại để nhận các thay đổi.</p>
@@ -181,6 +217,6 @@
     </form>
   </dialog>
   <footer>Sổ điểm DS chạy trên 3 node TrustMesh · bản học thuật, không TLS</footer>
-  <script src="/static/app.js?v=21" defer></script>
+  <script src="/static/app.js?v=22" defer></script>
 </body>
 </html>

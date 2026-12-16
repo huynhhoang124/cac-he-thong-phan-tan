@@ -50,6 +50,7 @@ class Detector:
     def __init__(self, identity: Identity, keyring: Keyring, quorum: int = 2,
                  threshold: int = 3, window: float = 30, correlate: float = 600) -> None:
         self.identity, self.keyring = identity, keyring
+        self.persist = None
         self.quorum, self.threshold, self.window, self.correlate = quorum, threshold, window, correlate
         self._lock = Lock()
         self.reset()
@@ -103,9 +104,21 @@ class Detector:
                     del reports[reporter]
             reporters = sorted(reports)
             confirmed = len(reporters) >= self.quorum
+            if self.persist:
+                self.persist("alert", str(time.time_ns()), {"signed": signed, "received": now})
             self.alerts.append({**p, "received": now})
             self.alerts = self.alerts[-40:]
             if confirmed:
                 self.incidents[f"{p['kind']}|{p['source']}"] = {
                     "kind": p["kind"], "source": p["source"], "evidence": p["evidence"], "reporters": reporters}
+                if self.persist:
+                    k = f"{p['kind']}|{p['source']}"
+                    self.persist("incident", k, self.incidents[k])
         return {"source": p["source"], "kind": p["kind"], "reporters": reporters, "confirmed": confirmed}
+
+    def restore_alert(self, value: dict) -> None:
+        p = value["signed"]["payload"]
+        received = value["received"]
+        self.alerts = [*self.alerts[-39:], {**p, "received": received}]
+        if time.time() - received <= self.correlate:
+            self._reports[p["kind"], p["source"]][p["reporter"]] = received

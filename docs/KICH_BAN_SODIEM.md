@@ -1,4 +1,6 @@
-# Demo Sổ điểm DS: 6 bước
+# Demo Sổ điểm DS • Kịch bản cơ bản 6 bước
+
+**Thực hành cuối kỳ • Sổ điểm DS** — [40 bước bấm demo](../output/demo-thuc-hanh/Tung_buoc_bam_demo.pdf) · [Lời thuyết trình](../output/demo-thuc-hanh/Huong_dan_thuyet_trinh.pdf) · [Bản Word và cách chạy](../output/demo-thuc-hanh/)
 
 ## Hiểu trước khi demo
 

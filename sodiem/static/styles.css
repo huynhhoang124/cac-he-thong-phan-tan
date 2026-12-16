@@ -281,3 +281,18 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
   background:#ddf5eb;color:#105543;border:1px solid #a6d9c6;border-left:4px solid #16856b}
 #route-message {font-size:13px;margin-top:2px}
 #return-home {border-color:#76bca3;color:inherit}
+
+.lab-tabs,.lab-controls {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lab-tabs button {background:white;border:1px solid var(--line2);border-radius:8px;padding:9px 15px;font-weight:600}
+.lab-tabs button:hover {border-color:var(--accent)}
+.lab-tabs button[aria-pressed=true] {background:var(--ink);border-color:var(--ink);color:white}
+.lab-controls label {display:flex;align-items:center;gap:9px;margin:0;font-weight:600}
+.lab-controls input {width:80px;padding:8px}
+.lab-stats:not(:empty) {display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;margin:16px 0}
+.lab-stats>div {padding:14px 16px;background:#eff7f6;border:1px solid #d5e9e5;border-radius:10px}
+.lab-stats strong {display:block;font-size:22px;color:var(--accent)}
+.lab-stats small,.lab-row {color:var(--mute);font-size:14px}
+.lab-row {border-bottom:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}
+.lab summary {cursor:pointer;color:var(--accent);font-weight:600}
+.lab p[role=status] {margin:14px 0 0;font-weight:600}
+.shares .revoke {display:block;margin-top:8px;color:var(--err)}

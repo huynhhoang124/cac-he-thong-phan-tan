@@ -14,6 +14,7 @@ client = TestClient(app)
 
 @pytest.fixture(autouse=True)
 def reset():
+    gradebook.node.firewall.reset()
     gradebook.reset()
     audit.clear()
     detector.reset()
@@ -205,3 +206,64 @@ def test_cluster_ui_origins():
     assert r.status_code == 200 and r.headers["access-control-allow-origin"] == headers["Origin"]
     headers["Origin"] = "http://localhost:9999"
     assert client.options("/app/grades/bob", headers=headers).status_code == 400
+
+
+def test_revocation_cascades_to_copied_ticket_and_survives_restart(tmp_path):
+    gradebook.restore(str(tmp_path))
+    try:
+        a, b, c = login("alice"), login("bob"), login("carol")
+        grant = {"to": "bob", "actions": ["read"], "may_delegate": True}
+        client.post("/app/shares", headers=a, json=grant).raise_for_status()
+        client.post("/app/shares", headers=b, json={"to": "carol", "actions": ["read"]}).raise_for_status()
+        old = client.get("/app/shares", headers=c).json()["received"][0]["ticket"]
+        parent = client.get("/app/shares", headers=a).json()["given"][0]["id"]
+        path = f"/app/shares/{parent}/revoke"
+        assert client.post(path, headers=b).status_code == 403
+        assert client.get("/app/grades", headers=c).status_code == 200
+        client.post(path, headers=a).raise_for_status()
+        gradebook.restore(str(tmp_path))
+        for user in (b, c):
+            assert client.get("/app/grades", headers=user).status_code == 403
+        assert client.post("/app/grades/ticket", headers=c, json={"ticket": old}).status_code == 403
+        client.post("/app/shares", headers=a, json=grant).raise_for_status()
+        assert client.get("/app/grades", headers=b).status_code == 200
+        assert client.get("/app/grades", headers=c).status_code == 403
+    finally:
+        gradebook.restore(None)
+
+
+def test_monitor_restart_keeps_alert_and_tamper_evidence(tmp_path):
+    gradebook.restore(str(tmp_path))
+    try:
+        guest = login("mallory")
+        for _ in range(3):
+            client.get("/app/grades", headers=guest)
+        before = detector.alerts.copy()
+        assert before and audit.verify()["valid"]
+        audit.tamper(0)
+        gradebook.restore(str(tmp_path))
+        assert audit.verify()["broken_at"] == 0
+        assert detector.alerts == before
+    finally:
+        gradebook.restore(None)
+
+
+def test_ids_experiment_is_isolated():
+    url = "/app/admin/evaluate"
+    assert client.post(url, headers=login("alice"), json={}).status_code == 403
+    h = login("root")
+    r = client.post(url, headers=h, json={}).json()
+    assert r["counts"] == {"TP": 3, "FP": 1, "TN": 3, "FN": 1}
+    assert r["precision"] == r["recall"] == .75
+    assert client.post(url, headers=h, json={"threshold": 7}).json()["precision"] is None
+    assert not detector.alerts and detector.threshold == 3
+
+
+def test_trial_cannot_modify_real_grades():
+    data = {"trial": "sample", "version": 9, "score": 8}
+    url = "/app/admin/branch"
+    assert client.post(url, headers=login("alice"), json=data).status_code == 403
+    signed = client.post(url, headers=login("root"), json=data).json()
+    assert signed["payload"]["score"] == 8
+    assert client.post("/peer/grade", json=signed).status_code == 400
+    assert gradebook.book["grades"] == gradebook.SEED

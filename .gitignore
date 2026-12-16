@@ -12,3 +12,4 @@ tmp/
 *.stderr.log
 .data/
 .data-sodiem/
+.data-sodiem-thuchanh4/

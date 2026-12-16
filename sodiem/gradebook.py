@@ -76,14 +76,52 @@ def save_grade(update: dict) -> None:
     apply_grade(update)
 
 
+def persist(kind: str, k: str, value: dict) -> None:
+    if database is None:
+        return
+    if kind == "ticket":
+        origin = value["payload"]["node"]
+        value = {"ticket": value, "public_key": keyring.key_of(origin)}
+    body = identity.signed({"kind": kind, "key": k, "data": value})
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT OR REPLACE INTO journal VALUES (?, ?, ?)", (kind, k, json.dumps(body)))
+
+
 def restore(directory: str | None) -> None:
     global database, last_sync, sync_count
     reset()
+    audit.persist = node.detector.persist = None
+    audit.clear()
+    node.detector.reset()
     last_sync, sync_count = None, 0
     database = Path(directory) / f"{NODE_ID}.sqlite3" if directory else None
     if database is None:
         return
     with closing(sqlite3.connect(database)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS journal (kind TEXT, k TEXT, body TEXT, PRIMARY KEY(kind,k))")
+        records = []
+        for kind, k, raw in db.execute("SELECT kind,k,body FROM journal ORDER BY rowid"):
+            signed = json.loads(raw)
+            body = signed["payload"]
+            if (body["kind"] != kind or body["key"] != k or
+                    not verify(identity.public_key, body, signed["signature"])):
+                raise ValueError(f"Nhật ký sai chữ ký tại {kind}/{k}")
+            value = body["data"]
+            if kind == "audit":
+                records.append(value)
+            elif kind == "alert":
+                node.detector.restore_alert(value)
+            elif kind == "incident":
+                node.detector.incidents[k] = value
+            elif kind == "revoked":
+                caps.revoked[k] = value
+            elif kind == "ticket":
+                ticket = value["ticket"]
+                origin = ticket["payload"]["node"]
+                if origin in node.nodes() and keyring.learn(origin, value["public_key"]):
+                    book["tickets"].append(ticket)
+        audit.restore(records)
+        audit.persist = node.detector.persist = persist
         db.execute("CREATE TABLE IF NOT EXISTS grades (student TEXT PRIMARY KEY, record TEXT NOT NULL)")
         for student, raw in db.execute("SELECT student, record FROM grades"):
             record = json.loads(raw)
@@ -95,6 +133,7 @@ def restore(directory: str | None) -> None:
 
 
 def reset() -> None:
+    caps.revoked.clear()
     book.update(grades=dict(SEED), version=0, tickets=[], updates={})
 
 
@@ -290,7 +329,7 @@ async def set_grade(student: str, req: Score, request: Request, authorization: s
 async def shares(request: Request, authorization: str = Header("")):
     user = await session_user(authorization)
     live = [c for c in book["tickets"] if caps.check(c).allowed]
-    view = lambda c: {k: c["payload"][k] for k in ("issuer", "subject", "actions", "expires", "may_delegate", "depth", "node")}
+    view = lambda c: {k: c["payload"][k] for k in ("id", "issuer", "subject", "actions", "expires", "may_delegate", "depth", "node")}
     return {"received": [{**view(c), "ticket": c} for c in live if c["payload"]["subject"] == user],
             "given": [view(c) for c in live if c["payload"]["issuer"] == user], "node": NODE_ID}
 
@@ -311,6 +350,7 @@ async def share(req: Share, request: Request, authorization: str = Header("")):
             cap = caps.delegate(parent, user, req.to, req.actions, req.minutes * 60, req.may_delegate)
     except PermissionError as exc:
         raise HTTPException(403, f"Không chia sẻ được: {exc}") from exc
+    persist("ticket", cap["payload"]["id"], cap)
     book["tickets"].append(cap)
     audit.append("share", {k: cap["payload"][k] for k in ("issuer", "subject", "actions", "depth")})
     await node.call_many(list(PEERS), "POST", "/peer/ticket", cap)
@@ -398,9 +438,9 @@ async def peer_grade(signed: dict):
         audit.append("grade_rejected", {"claimed_node": origin, "student": p.get("student")})
         raise HTTPException(400, f"bản cập nhật không có chữ ký hợp lệ của node trong cluster ({origin})")
     # So sánh riêng từng sinh viên. Khi trùng bộ đếm, mọi node chọn cùng một nguồn.
-    current = book["updates"].get(p["student"], {}).get("payload", {})
-    stamp = (int(p["version"]), origin, signed["signature"])
-    if stamp <= (current.get("version", 0), current.get("node", ""), book["updates"].get(p["student"], {}).get("signature", "")):
+    current = book["updates"].get(p["student"])
+    stamp = grade_rank(signed)
+    if stamp <= (grade_rank(current) if current else (0, "", "")):
         audit.append("grade_stale", {"student": p["student"], "version": p["version"], "from": origin})
         return {"node_id": NODE_ID, "version": book["version"], "ignored": True}
     save_grade(signed)
@@ -416,6 +456,7 @@ async def peer_ticket(cap: dict):
         audit.append("ticket_rejected", {"reason": d.reason})
         raise HTTPException(400, f"Từ chối quyền chia sẻ: {d.reason}")
     if cap not in book["tickets"]:
+        persist("ticket", cap["payload"]["id"], cap)
         book["tickets"].append(cap)
     return {"node_id": NODE_ID}
 
@@ -423,7 +464,7 @@ async def peer_ticket(cap: dict):
 @router.get("/peer/state")
 async def peer_state():
     """Chỉ peer gọi được (gateway kiểm x-hop): node vừa khởi động lại dùng để bắt kịp."""
-    return {"updates": list(book["updates"].values()), "version": book["version"], "tickets": book["tickets"]}
+    return {"revocations": list(caps.revoked.values()), "updates": list(book["updates"].values()), "version": book["version"], "tickets": book["tickets"]}
 
 
 async def sync_from_peers() -> None:
@@ -438,6 +479,12 @@ async def pull_updates() -> None:
     states = [d for c, d in results.values() if c == 200]
     sync_count = len(states)
     for st in states:
+        for revocation in st.get("revocations", []):
+            try:
+                await receive_revocation(revocation)
+            except HTTPException:
+                continue
+    for st in states:
         for update in st.get("updates", []):
             if book["updates"].get(update["payload"]["student"]) == update:
                 continue
@@ -448,8 +495,45 @@ async def pull_updates() -> None:
         for cap in st["tickets"]:
             await node.ensure_key(str(cap["payload"]["node"]))
             if cap not in book["tickets"] and caps.check(cap).allowed:  # chỉ nhận vé có chữ ký hợp lệ
+                persist("ticket", cap["payload"]["id"], cap)
                 book["tickets"].append(cap)
     if states and last_sync is None:
         audit.append("rejoined", {"version": book["version"], "tickets": len(book["tickets"])})
     if states:
         last_sync = time.time()
+
+
+def grade_rank(signed: dict) -> tuple[int, str, str]:
+    p = signed["payload"]
+    return int(p["version"]), p["node"], signed["signature"]
+
+
+@router.post("/peer/revocation")
+async def receive_revocation(signed: dict):
+    p = signed.get("payload") or {}
+    if not isinstance(p, dict) or p.get("kind") != "revoke" or not isinstance(p.get("id"), str):
+        raise HTTPException(400, "Lệnh thu hồi không hợp lệ")
+    if caps.revoked.get(p["id"]) == signed:
+        return {"ok": True}
+    origin = str(p.get("node", ""))
+    await node.ensure_key(origin)
+    key = keyring.key_of(origin)
+    if not key or not verify(key, p, str(signed.get("signature", ""))):
+        raise HTTPException(400, "Sai chữ ký lệnh thu hồi")
+    if p["id"] not in caps.revoked:
+        persist("revoked", p["id"], signed)
+        caps.revoked[p["id"]] = signed
+        audit.append("share_revoked", {"issuer": p["issuer"], "ticket": p["id"]})
+    return {"ok": True}
+
+
+@router.post("/app/shares/{ticket_id}/revoke")
+async def revoke(ticket_id: str, authorization: str = Header("")):
+    user = await session_user(authorization)
+    cap = next((c for c in book["tickets"] if c["payload"]["id"] == ticket_id), None)
+    if not cap or cap["payload"]["issuer"] != user:
+        raise HTTPException(403, "Chỉ người cấp vé được thu hồi")
+    signed = identity.signed({"kind": "revoke", "id": ticket_id, "issuer": user, "node": NODE_ID})
+    await receive_revocation(signed)
+    replies = await node.call_many(list(PEERS), "POST", "/peer/revocation", signed)
+    return {"pending": [k for k, (code, _) in replies.items() if code != 200]}

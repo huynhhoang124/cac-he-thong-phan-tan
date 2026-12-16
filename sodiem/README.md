@@ -1,5 +1,7 @@
 # Sổ điểm DS
 
+**Thực hành cuối kỳ • Sổ điểm DS** — [40 bước bấm demo](../output/demo-thuc-hanh/Tung_buoc_bam_demo.pdf) · [Lời thuyết trình](../output/demo-thuc-hanh/Huong_dan_thuyet_trinh.pdf) · [Bản Word và cách chạy](../output/demo-thuc-hanh/)
+
 Phần mềm quản lý điểm môn Hệ phân tán, chạy trên 3 node TrustMesh. Người dùng đăng nhập, xem và sửa điểm, chia sẻ quyền. Bảo mật nằm bên dưới: phiên có chữ ký, phân quyền nhiều mô hình, sensor cộng tác, nhật ký hash chain, dữ liệu nhân bản có ký.
 
 ## Chạy
@@ -69,4 +71,11 @@ Các nút giữ bản cập nhật có chữ ký mới nhất của từng sinh 
 
 ## Giới hạn
 
-Khi chạy bằng run-sodiem.ps1, mỗi nút lưu điểm trong .data-sodiem/<node>.sqlite3. Giữ cả khóa PEM và tệp SQLite khi khởi động lại. Nếu không đặt DATA_DIR, ứng dụng chỉ dùng RAM. Quyền chia sẻ, cảnh báo và nhật ký vẫn nằm trong bộ nhớ. Nếu hai bản ghi cùng phiên bản, hệ thống chọn theo mã nút rồi chữ ký. Đây là quy tắc phân xử cố định, không xác định thời gian ghi thực tế. Không TLS; request giữa các node ký bằng khóa node (header `x-hop`, hạn 30 giây, phát lại được trong 30 giây đó). Chưa chịu lỗi Byzantine (cần n ≥ 3k+1).
+Khi chạy bằng run-sodiem.ps1, mỗi nút lưu điểm trong .data-sodiem/<node>.sqlite3. Giữ cả khóa PEM và tệp SQLite khi khởi động lại. Nếu không đặt DATA_DIR, ứng dụng chỉ dùng RAM. Khi có DATA_DIR, mỗi nút lưu cả vé chia sẻ, lệnh thu hồi, cảnh báo, sự cố và nhật ký vào SQLite. Bộ đếm từ chối tạm thời được đặt lại khi khởi động. Nếu hai bản ghi cùng phiên bản, hệ thống chọn theo mã nút rồi chữ ký. Đây là quy tắc phân xử cố định, không xác định thời gian ghi thực tế. Không TLS; request giữa các node ký bằng khóa node (header `x-hop`, hạn 30 giây, phát lại được trong 30 giây đó). Chưa chịu lỗi Byzantine (cần n ≥ 3k+1).
+
+## Bốn bài thử mở rộng
+
+1. Tại A, đăng nhập alice, chọn Bob, tích Xem và Cho phép chia sẻ tiếp rồi bấm Chia sẻ. Tại B, bob chia sẻ Xem cho Carol. Tại C, carol bấm Tải lại để kiểm tra. Alice chọn Thu hồi trong mục Bạn đã chia sẻ và xác nhận. Bob và Carol bấm Tải lại. Cả vé đã sao chép cũng bị chặn. Quyền độc lập khác vẫn có hiệu lực. Nút mất liên lạc có thể dùng quyền cũ cho đến khi đồng bộ lệnh thu hồi.
+2. Tại A, đăng nhập root, chọn Xung đột điểm. Nhập 10 ở A, 9 ở B. Bấm Ghi độc lập rồi Đồng bộ bản thử. Hai nút ký hai cập nhật cùng phiên bản cho bản thử Bob. Ba nút xác minh và so sánh theo cùng quy tắc với điểm thật (phiên bản, mã nút, chữ ký). Kết quả là 9 từ B. Bài thử không ngắt mạng hoặc ghi đè sổ thật.
+3. Chọn Đánh giá IDS, bấm Chạy đánh giá. Ngưỡng 3 cho TP 3, FP 1, FN 1, TN 3. Precision = TP/(TP+FP), Recall = TP/(TP+FN). Thử ngưỡng 7 để xem trường hợp không có dự đoán dương. Tám tình huống mẫu chỉ minh họa bộ phát hiện bất thường cục bộ.
+4. Chọn Nhật ký & cảnh báo rồi chọn từng nút trên sơ đồ. Tạo cảnh báo bằng mallory tại A và C. Khởi động lại với cùng DATA_DIR và khóa để đối chiếu. Màn hình chỉ hiện 6 cảnh báo gần nhất, bộ nhớ giữ 40 và SQLite lưu lịch sử. Diễn tập sửa nhật ký để lại dấu vết sau khởi động lại. Tap_thu.cmd dùng thư mục tạm mới mỗi lượt nên chỉ dùng để tập trong phiên.

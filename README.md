@@ -1,5 +1,7 @@
 # TrustMesh
 
+**Thực hành cuối kỳ • Sổ điểm DS** — [40 bước bấm demo](output/demo-thuc-hanh/Tung_buoc_bam_demo.pdf) · [Lời thuyết trình](output/demo-thuc-hanh/Huong_dan_thuyet_trinh.pdf) · [Bản Word và cách chạy](output/demo-thuc-hanh/)
+
 Demo cho Chương 9, mục 9.4–9.7 của *Distributed Systems, 4th Edition*: ba node độc lập, không hoàn toàn tin nhau, vẫn kiểm soát được quyền truy cập và phát hiện tấn công.
 
 Mỗi node là một tiến trình FastAPI riêng, có khóa Ed25519, policy engine, sensor và audit chain riêng. Các node chỉ trao đổi qua HTTP.

@@ -37,6 +37,7 @@ class AuditChain:
 
     def __init__(self, node_id: str) -> None:
         self.node_id = node_id
+        self.persist = None
         self._records: list[dict[str, Any]] = []
         self._lock = Lock()
 
@@ -54,7 +55,10 @@ class AuditChain:
                 "data": copy.deepcopy(data),
                 "prev": self._records[-1]["hash"] if self._records else GENESIS,
             }
-            self._records.append({**body, "hash": self._hash(body)})
+            record = {**body, "hash": self._hash(body)}
+            if self.persist:
+                self.persist("audit", str(record["index"]), record)
+            self._records.append(record)
             return copy.deepcopy(self._records[-1])
 
     def verify(self) -> dict:
@@ -75,7 +79,13 @@ class AuditChain:
             if not 0 <= index < len(self._records):
                 return None
             self._records[index]["data"] = {**self._records[index]["data"], "allowed": True, "tampered": True}
+            if self.persist:
+                self.persist("audit", str(index), self._records[index])
             return copy.deepcopy(self._records[index])
+
+    def restore(self, records):
+        with self._lock:
+            self._records = sorted(records, key=lambda r: r["index"])
 
     def clear(self) -> None:
         with self._lock:

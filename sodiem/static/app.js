@@ -167,6 +167,9 @@ async function onLogin(ev) {
 }
 
 function logout() {
+  resetTrial();
+  openLab("overview");
+  for (const id of ["recent", "disks", "alerts-heading", "given", "received"]) $(id).replaceChildren();
   try { sessionStorage.removeItem("sodiem-token"); } catch { /* bỏ qua */ }
   me = null;
   clearBook();
@@ -382,6 +385,20 @@ async function loadShares() {
         const li = el("li");
         li.append(el("b", "", `${who(s)} · ${s.actions.map((a) => ACT[a]).join(", ")}`),
           el("span", "", `đến ${time(s.expires)}` + (s.may_delegate ? " · được chia sẻ tiếp" : "") + (s.depth ? ` · cấp ${s.depth + 1}` : "") + ` · ký bởi ${s.node}`));
+        if (!s.ticket) {
+          const revoke = el("button", "ghost danger revoke", "Thu hồi");
+          revoke.onclick = async () => {
+            if (!confirm("Thu hồi vé của " + title(s.subject) + " và mọi vé cấp tiếp từ vé này?")) return;
+            revoke.disabled = true;
+            try {
+              const result = await api("/app/shares/" + s.id + "/revoke", "POST", {});
+              notice(result.pending.length ? "Đã thu hồi. Chờ đồng bộ với " + result.pending.join(", ") :
+                "Đã thu hồi vé và quyền cấp tiếp. Người nhận bấm Tải lại để kiểm tra.", result.pending.length ? "warn" : "");
+              await loadShares();
+            } catch (e) { notice(e.message, "warn"); revoke.disabled = false; }
+          };
+          li.append(revoke);
+        }
         if (s.ticket) {
           const copy = el("button", "ghost", "Sao chép vé");
           copy.addEventListener("click", async () => {
@@ -490,6 +507,7 @@ function renderDetail() {
   if (!latest) return;
   const n = latest.nodes.find(n => n.node_id === selected);
   for (const b of $("network").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.node === selected);
+  drawArchive(n);
   const card = nodeCard(n);
   const list = $("audit-list");
   const items = [...card.querySelectorAll(".tail li")].filter(li => li.dataset.event.startsWith($("events").value));
@@ -607,10 +625,10 @@ function nodeCard(n) {
   add("Tin khóa của", n.keyring.join(", "));
   add("Nhật ký", a.valid ? `hợp lệ · ${a.length} bản ghi` : `đứt tại bản ghi #${a.broken_at}`, a.valid ? "" : "bad");
   add("Bảng điểm", `phiên bản ${n.grades_version}`);
-  add("Lưu điểm", n.storage);
+  add("Điểm và nhật ký", n.storage);
   add("Đồng bộ", `${n.sync_count}/${n.peer_count} nút`, n.sync_count < n.peer_count ? "bad" : "");
   add("Lần nhận gần nhất", n.last_sync ? new Date(n.last_sync * 1000).toLocaleTimeString("vi-VN") : "Đang chờ");
-  add("Quyền chia sẻ", String(n.tickets));
+  add("Quyền chia sẻ", n.tickets + " còn hiệu lực · " + n.revoked + " đã thu hồi");
   add("Cảnh báo", `${n.alerts} nhận · ${n.incidents.length} sự cố`, n.incidents.length ? "bad" : "");
   card.append(dl);
   const tail = el("ol", "tail");
@@ -698,3 +716,86 @@ healthCheck().then(() => {
     logout();
   }
 });
+
+
+function openLab(name) {
+  for (const button of document.querySelectorAll("[data-lab]")) {
+    const id = button.dataset.lab;
+    button.setAttribute("aria-pressed", String(id === name));
+    if (id !== "overview") $(id).hidden = id !== name;
+  }
+}
+for (const button of document.querySelectorAll("[data-lab]")) {
+  button.onclick = () => openLab(button.dataset.lab);
+}
+
+function tile(label, value, note) {
+  const card = el("div");
+  card.append(el("span", "", label), el("strong", "", value), el("small", "", note));
+  return card;
+}
+
+function drawArchive(n) {
+  $("disks").replaceChildren(...latest.nodes.map(x => x.reachable ?
+    tile(x.node_id + " · " + x.storage, x.audit.length + " bản ghi",
+      (x.audit.valid ? "Chuỗi hợp lệ" : "Đứt tại #" + x.audit.broken_at) + " · " + x.incidents.length + " sự cố") :
+    tile(x.node_id, "Ngoại tuyến", "Chưa đọc được dữ liệu")));
+  $("alerts-heading").textContent = "Cảnh báo gần nhất · " + n.node_id;
+  $("recent").replaceChildren(...(n.last_alerts || []).slice().reverse().map(a =>
+    el("div", "lab-row", [new Date(a.received*1000).toLocaleString("vi-VN"), a.reporter, a.kind, a.source, a.evidence].join(" · "))));
+  if (!$("recent").childElementCount) $("recent").textContent = n.reachable ? "Chưa có cảnh báo." : "Nút đang ngừng phục vụ.";
+}
+
+let trial = null;
+function resetTrial() {
+  trial = null;
+  $("merge").disabled = true;
+  $("branches").replaceChildren();
+  $("winners").replaceChildren();
+  $("trial-info").textContent = "Thử đổi điểm A cao hơn B để kiểm tra cách phân xử.";
+}
+$("branch-form").oninput = resetTrial;
+async function conduct(merge) {
+  const form = $("branch-form");
+  if (!merge) resetTrial();
+  const session = token();
+  for (const e of form.elements) e.disabled = true;
+  $("trial-info").textContent = merge ? "Đang xác minh hai chữ ký tại từng nút…" : "Đang ghi hai bản độc lập…";
+  try {
+    if (!merge) {
+      trial = await api("/app/admin/conflict", "POST", {a:$("score-a").valueAsNumber, b:$("score-b").valueAsNumber});
+      $("branches").replaceChildren(...trial.branches.map(({payload:p}) =>
+        tile(p.node + " · Bob", display(p.score), "Đã ký · phiên bản " + p.version)));
+      $("trial-info").textContent = "Hai điểm khác nhau cùng phiên bản. Bấm Đồng bộ bản thử để đối chiếu kết quả.";
+    } else {
+      const out = await api("/app/admin/merge", "POST", trial);
+      $("winners").replaceChildren(...out.results.map(r => tile(r.node, display(r.score), "Nhận từ " + r.source)));
+      $("trial-info").textContent = "Ba nút đã hợp nhất. Khi trùng phiên bản, node-b đứng sau node-a theo thứ tự mã nên B thắng, kể cả khi điểm B thấp hơn.";
+      trial = null;
+    }
+  } catch (e) { $("trial-info").textContent = e.message; }
+  finally {
+    for (const e of form.elements) e.disabled = false;
+    if (session !== token()) resetTrial();
+    $("merge").disabled = !trial;
+  }
+}
+$("branch-form").onsubmit = e => { e.preventDefault(); conduct(false); };
+$("merge").onclick = () => conduct(true);
+
+$("ids-form").onsubmit = async e => {
+  e.preventDefault();
+  const labels = {TP:"Phát hiện đúng", FP:"Báo nhầm", FN:"Bỏ sót", TN:"Bình thường đúng"};
+  const pct = n => n == null ? "không xác định" : (100*n).toLocaleString("vi-VN",{maximumFractionDigits:1}) + "%";
+  $("counts").replaceChildren();
+  $("samples").hidden = true;
+  try {
+    const result = await api("/app/admin/evaluate", "POST", {threshold:$("threshold").valueAsNumber});
+    $("quality").textContent = "Ngưỡng " + result.threshold + " lần  ·  Precision " + pct(result.precision) + "  ·  Recall " + pct(result.recall);
+    $("counts").replaceChildren(...Object.entries(labels).map(([k,v]) => tile(k, result.counts[k], v)));
+    $("cases").replaceChildren(...result.samples.map(s =>
+      el("div","lab-row",s.name + " · " + s.denied + " lần bị từ chối · Nhãn " +
+        (s.expected ? "bất thường" : "bình thường") + " · " + s.label)));
+    $("samples").hidden = false;
+  } catch (err) { $("quality").textContent = err.message; }
+};
